@@ -23,3 +23,15 @@ obj/
 artifacts/
 node_modules/
 installer/Git-Build.Installer/payload.zip
+
+bin/
+obj/
+.vs/
+artifacts/
+outputs/
+node_modules/
+.codex/
+.agents/
+Git-Build-Setup.exe
+Git-Build-build.log
+installer/Git-Build.Installer/payload.zip
