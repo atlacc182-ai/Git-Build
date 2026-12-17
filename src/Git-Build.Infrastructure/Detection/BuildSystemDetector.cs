@@ -1,3 +1,4 @@
+using GitBuild.Infrastructure.Paths;
 using System.Text.RegularExpressions;
 using GitBuild.Core.Models;
 using GitBuild.Core.Services;
@@ -9,11 +10,12 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     public Task<DetectionResult> DetectAsync(string repositoryPath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var files = Directory.EnumerateFiles(repositoryPath, "*", SearchOption.AllDirectories)
-            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
-            .Take(4000)
-            .ToArray();
+        var files = ProjectFiles.Walk(ProjectFiles.Root(repositoryPath), cancellationToken).Take(25000).ToArray();
+        return Task.FromResult(Detect(repositoryPath, files));
+    }
 
+    internal static DetectionResult Detect(string repositoryPath, string[] files)
+    {
         DetectionResult result;
         var solution = Find(files, ".sln", repositoryPath);
         if (solution is not null && IsVisualStudioCppSolution(solution, files))
@@ -44,7 +46,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
         else if (FindByName(files, "requirements.txt", repositoryPath) is { } requirements) result = Python(repositoryPath, requirements);
         else result = Unknown();
 
-        return Task.FromResult(result);
+        return result;
     }
 
     private static bool IsVisualStudioCppSolution(string solutionPath, IEnumerable<string> files)
@@ -56,7 +58,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
 
         try
         {
-            return File.ReadAllText(solutionPath).Contains(".vcxproj", StringComparison.OrdinalIgnoreCase);
+            return ProjectFiles.Read(solutionPath).Contains(".vcxproj", StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
@@ -87,7 +89,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     private static DependencyRequirement Need(string name, string exe, string hint) =>
         new(name, exe, hint, WingetInstall(name, exe));
 
-    private static DependencyRequirement NeedMsvcBuildTools() =>
+    internal static DependencyRequirement NeedMsvcBuildTools() =>
         new(
             "Visual Studio C++ Build Tools",
             "link.exe",
@@ -143,10 +145,10 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
 
     private static DetectionResult VisualStudioCpp(string root, string solutionPath)
     {
-        var solutionName = Path.GetFileName(solutionPath);
+        var solutionName = Path.GetFileName(solutionPath).Replace("'", "''");
         var solutionFolder = FolderOf(solutionPath, root);
         var relativeSolution = Path.GetRelativePath(root, solutionPath);
-        var command = "-NoProfile -ExecutionPolicy Bypass -Command \"$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\\Installer\\vswhere.exe'; if (!(Test-Path $vswhere)) { Write-Error 'Install Visual Studio Build Tools 2022 with Desktop development with C++.'; exit 1 }; $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\\**\\Bin\\MSBuild.exe' | Select-Object -First 1; if (!$msbuild) { Write-Error 'MSBuild was not found. Install Visual Studio Build Tools 2022 with Desktop development with C++.'; exit 1 }; & $msbuild '$solutionName' /m /p:Configuration=Release /p:Platform=x64; exit $LASTEXITCODE\"";
+        var command = "-NoProfile -ExecutionPolicy Bypass -Command \"$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\\Installer\\vswhere.exe'; if (!(Test-Path $vswhere)) { Write-Error 'Install Visual Studio Build Tools 2022 with Desktop development with C++.'; exit 1 }; $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\\**\\Bin\\MSBuild.exe' | Select-Object -First 1; if (!$msbuild) { Write-Error 'MSBuild was not found. Install Visual Studio Build Tools 2022 with Desktop development with C++.'; exit 1 }; & $msbuild '" + solutionName + "' /m /p:Configuration=Release /p:Platform=x64; exit $LASTEXITCODE\"";
         return new DetectionResult(
             BuildSystemKind.VisualStudioCpp,
             "Visual Studio C++",
@@ -177,17 +179,17 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     private static DependencyRequirement NeedDotNetSdk(string projectFile, string workingDirectory)
     {
         var major = DetectHighestDotNetTargetMajor(projectFile, workingDirectory);
-        if (major >= 9)
+        if (major >= 5)
         {
             return new DependencyRequirement(
-                ".NET 9 SDK",
-                "dotnet-sdk-9",
-                "Install the .NET 9 SDK from https://dotnet.microsoft.com/download",
+                $".NET {major} SDK",
+                $"dotnet-sdk-{major}",
+                $"Install the .NET {major} SDK from https://dotnet.microsoft.com/download",
                 new CommandSpec(
                     "winget",
-                    "install --id Microsoft.DotNet.SDK.9 --exact --accept-package-agreements --accept-source-agreements",
+                    $"install --id Microsoft.DotNet.SDK.{major} --exact --accept-package-agreements --accept-source-agreements",
                     Environment.CurrentDirectory,
-                    "Install .NET 9 SDK with winget",
+                    $"Install .NET {major} SDK with winget",
                     true));
         }
 
@@ -197,7 +199,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     private static int DetectHighestDotNetTargetMajor(string projectFile, string workingDirectory)
     {
         var projectFiles = projectFile.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
-            ? Directory.EnumerateFiles(workingDirectory, "*.csproj", SearchOption.AllDirectories)
+            ? ProjectFiles.Walk(workingDirectory, default).Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
             : [projectFile];
 
         return projectFiles
@@ -211,7 +213,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
         string text;
         try
         {
-            text = File.ReadAllText(projectFile);
+            text = ProjectFiles.Read(projectFile);
         }
         catch
         {
@@ -222,7 +224,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
         {
             foreach (var framework in match.Groups["value"].Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                var version = Regex.Match(framework, @"net(?<major>\d+)(?:\.\d+)?", RegexOptions.IgnoreCase);
+                var version = Regex.Match(framework, @"^net(?<major>\d+)\.\d+", RegexOptions.IgnoreCase);
                 if (version.Success && int.TryParse(version.Groups["major"].Value, out var major))
                 {
                     yield return major;
@@ -234,7 +236,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     private static DetectionResult Node(string root, string packageJson)
     {
         var workingDirectory = FolderOf(packageJson, root);
-        var packageText = File.Exists(packageJson) ? File.ReadAllText(packageJson) : string.Empty;
+        var packageText = File.Exists(packageJson) ? ProjectFiles.Read(packageJson) : string.Empty;
         var packageManager = DetectPackageManager(workingDirectory, packageText);
         var hasNodeModules = Directory.Exists(Path.Combine(workingDirectory, "node_modules"));
         var needsTurbo = packageText.Contains("turbo", StringComparison.OrdinalIgnoreCase);
@@ -245,11 +247,6 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
         var hasRequiredBuildTools = !needsTurbo || (File.Exists(turboShimPath) && File.Exists(turboModulePath));
         var canSkipInstall = hasNodeModules && hasRequiredBuildTools;
         var relativePackageJson = Path.GetRelativePath(root, packageJson);
-
-        if (!canSkipInstall)
-        {
-            RepairNodeModules(workingDirectory);
-        }
 
         var commands = CreateNodeCommands(workingDirectory, packageManager, canSkipInstall);
         var reason = canSkipInstall
@@ -262,7 +259,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
             BuildSystemKind.Node,
             $"Node.js ({packageManager})",
             reason,
-            [Need("Node.js", "node", "Install Node.js LTS from https://nodejs.org"), Need(packageManager, packageManager == "npm" ? "npm" : "corepack", "Install Node.js with Corepack enabled, or install the package manager named in package.json.")],
+            [Need("Node.js", "node", "Install Node.js LTS from https://nodejs.org"), Need(packageManager, packageManager is "npm" or "bun" ? packageManager : "corepack", "Install Node.js with Corepack enabled, or install the package manager named in package.json.")],
             commands);
     }
 
@@ -290,16 +287,16 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     {
         var install = packageManager switch
         {
-            "yarn" => new CommandSpec("cmd.exe", "/d /c corepack yarn install", root, "Install Yarn packages", true),
-            "pnpm" => new CommandSpec("cmd.exe", "/d /c corepack pnpm install", root, "Install pnpm packages", true),
+            "yarn" => new CommandSpec("corepack", "yarn install", root, "Install Yarn packages", true),
+            "pnpm" => new CommandSpec("corepack", "pnpm install", root, "Install pnpm packages", true),
             "bun" => new CommandSpec("bun", "install", root, "Install Bun packages", true),
-            _ => new CommandSpec("npm", "install --legacy-peer-deps --no-audit --no-fund --prefer-offline", root, "Install npm packages", true)
+            _ => new CommandSpec("npm", "install --no-audit --no-fund --prefer-offline", root, "Install npm packages", true)
         };
 
         var build = packageManager switch
         {
-            "yarn" => new CommandSpec("cmd.exe", "/d /c corepack yarn run build", root, "Run Yarn build"),
-            "pnpm" => new CommandSpec("cmd.exe", "/d /c corepack pnpm run build", root, "Run pnpm build"),
+            "yarn" => new CommandSpec("corepack", "yarn run build", root, "Run Yarn build"),
+            "pnpm" => new CommandSpec("corepack", "pnpm run build", root, "Run pnpm build"),
             "bun" => new CommandSpec("bun", "run build", root, "Run Bun build"),
             _ => new CommandSpec("npm", "run build --if-present", root, "Run npm build")
         };
@@ -307,43 +304,6 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
         var collect = new CommandSpec("powershell", NodeArtifactCommand(), root, "Collect Node artifacts");
 
         return canSkipInstall ? [build, collect] : [install, build, collect];
-    }
-
-    private static void RepairNodeModules(string root)
-    {
-        var paths = new[]
-        {
-            Path.Combine(root, "node_modules", ".bin", OperatingSystem.IsWindows() ? "turbo.cmd" : "turbo"),
-            Path.Combine(root, "node_modules", "turbo"),
-            Path.Combine(root, "node_modules", "esbuild"),
-            Path.Combine(root, "node_modules", "@esbuild"),
-            Path.Combine(root, "node_modules", "vite", "node_modules", "esbuild"),
-            Path.Combine(root, "node_modules", "vite", "node_modules", "@esbuild")
-        };
-
-        foreach (var item in paths)
-        {
-            TryDelete(item);
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-            else if (Directory.Exists(path))
-            {
-                Directory.Delete(path, true);
-            }
-        }
-        catch
-        {
-            // npm/yarn can still repair most installs even if Windows locks a stale folder.
-        }
     }
 
     private static DetectionResult Python(string root, string projectFile)
@@ -355,7 +315,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
         var buildToolsCommand = $"-m pip install {pipOptions} --upgrade setuptools wheel";
         var usesCustomSetupBuild = fileName.Equals("pyproject.toml", StringComparison.OrdinalIgnoreCase) &&
             File.Exists(Path.Combine(workingDirectory, "setup.py")) &&
-            !File.ReadAllText(projectFile).Contains("build-backend", StringComparison.OrdinalIgnoreCase);
+            !ProjectFiles.Read(projectFile).Contains("build-backend", StringComparison.OrdinalIgnoreCase);
         var installCommand = fileName.Equals("requirements.txt", StringComparison.OrdinalIgnoreCase)
             ? $"-m pip install {pipOptions} -r requirements.txt"
             : usesCustomSetupBuild
@@ -386,7 +346,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     private static string SetupPyBuildCommand() =>
         "-NoProfile -ExecutionPolicy Bypass -Command \"$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\\Installer\\vswhere.exe'; " +
         "$vsdev = $null; " +
-        "if (Test-Path $vswhere) { $vsdev = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'Common7\\Tools\\VsDevCmd.bat' | Select-Object -First 1 }; " +
+        "if (Test-Path $vswhere) { $vsdev = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'Common7\\Tools\\VsDevCmd.bat' | Select-Object -First 1 }; " +
         "if ($vsdev) { $bat = Join-Path $env:TEMP ('git-build-python-' + [Guid]::NewGuid().ToString('N') + '.cmd'); " +
         "$lines = @('@echo off', 'call \"' + $vsdev + '\" -arch=x64 -host_arch=x64', 'python setup.py build'); " +
         "Set-Content -LiteralPath $bat -Value $lines -Encoding ASCII; & $bat; $exitCode = $LASTEXITCODE; Remove-Item -LiteralPath $bat -Force -ErrorAction SilentlyContinue; exit $exitCode } else { python setup.py build }; " +
@@ -431,9 +391,9 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
         }
 
         var commands = new List<CommandSpec>();
-        if (isAndroidProject)
+        if (isAndroidProject && !File.Exists(Path.Combine(workingDirectory, "local.properties")))
         {
-            commands.Add(new CommandSpec("powershell", EnsureAndroidLocalPropertiesCommand(), workingDirectory, "Prepare Android SDK local.properties"));
+            commands.Add(new CommandSpec("powershell", EnsureAndroidLocalPropertiesCommand(), workingDirectory, "Prepare Android SDK local.properties", true));
         }
 
         if (hasWrapper)
@@ -459,9 +419,9 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     {
         return File.Exists(Path.Combine(workingDirectory, "settings.gradle")) &&
             (Directory.Exists(Path.Combine(workingDirectory, "app")) ||
-             Directory.EnumerateFiles(workingDirectory, "AndroidManifest.xml", SearchOption.AllDirectories).Any() ||
-             Directory.EnumerateFiles(workingDirectory, "build.gradle", SearchOption.AllDirectories)
-                 .Any(path => File.ReadAllText(path).Contains("com.android.", StringComparison.OrdinalIgnoreCase)));
+             ProjectFiles.Walk(workingDirectory, default).Any(f => f.EndsWith("AndroidManifest.xml")) ||
+             ProjectFiles.Walk(workingDirectory, default).Where(f => f.EndsWith("build.gradle"))
+                 .Any(path => ProjectFiles.Read(path).Contains("com.android.", StringComparison.OrdinalIgnoreCase)));
     }
 
     private static DependencyRequirement NeedAndroidSdk() =>
@@ -471,13 +431,13 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
             "Install Android Studio or Android command-line tools.",
             new CommandSpec("winget", "install --id Google.AndroidStudio --exact --accept-package-agreements --accept-source-agreements", Environment.CurrentDirectory, "Install Android Studio with winget", true));
 
-    private static string EnsureAndroidLocalPropertiesCommand() =>
+    internal static string EnsureAndroidLocalPropertiesCommand() =>
         "-NoProfile -ExecutionPolicy Bypass -Command \"$sdk = $env:ANDROID_HOME; " +
         "if ([string]::IsNullOrWhiteSpace($sdk)) { $sdk = $env:ANDROID_SDK_ROOT }; " +
         "if ([string]::IsNullOrWhiteSpace($sdk)) { $candidate = Join-Path $env:LOCALAPPDATA 'Android\\Sdk'; if (Test-Path $candidate) { $sdk = $candidate } }; " +
         "if ([string]::IsNullOrWhiteSpace($sdk) -or !(Test-Path $sdk)) { Write-Error 'Android SDK was not found. Install Android Studio once, open it, and let it install the Android SDK.'; exit 1 }; " +
         "$escaped = $sdk.Replace('\\\\', '\\\\\\\\'); " +
-        "Set-Content -LiteralPath 'local.properties' -Value ('sdk.dir=' + $escaped) -Encoding ASCII; " +
+        "New-Item -ItemType File -Path 'local.properties' -Value ('sdk.dir=' + $sdk.Replace('\\', '/')) -ErrorAction Stop | Out-Null; " +
         "Write-Output ('Created local.properties with Android SDK at ' + $sdk)\"";
 
     private static DetectionResult CMake(string root, string cmakeFile)
@@ -522,7 +482,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     private static string CargoBuildCommand(string cargoArguments) =>
         "-NoProfile -ExecutionPolicy Bypass -Command \"$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\\Installer\\vswhere.exe'; " +
         "$vsdev = $null; " +
-        "if (Test-Path $vswhere) { $vsdev = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'Common7\\Tools\\VsDevCmd.bat' | Select-Object -First 1 }; " +
+        "if (Test-Path $vswhere) { $vsdev = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'Common7\\Tools\\VsDevCmd.bat' | Select-Object -First 1 }; " +
         $"if ($vsdev) {{ $bat = Join-Path $env:TEMP ('git-build-cargo-' + [Guid]::NewGuid().ToString('N') + '.cmd'); " +
         $"$lines = @('@echo off', 'call \"' + $vsdev + '\" -arch=x64 -host_arch=x64', 'cargo {cargoArguments}'); " +
         $"$exitCode = 0; Set-Content -LiteralPath $bat -Value $lines -Encoding ASCII; & $bat; $exitCode = $LASTEXITCODE; Remove-Item -LiteralPath $bat -Force -ErrorAction SilentlyContinue; exit $exitCode }} else {{ cargo {cargoArguments} }}; " +
@@ -550,7 +510,6 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
 
         if (mainPackages.Length > 0)
         {
-            Directory.CreateDirectory(artifactDir);
             foreach (var packageDir in mainPackages)
             {
                 var relative = Path.GetRelativePath(workingDirectory, packageDir);
@@ -586,21 +545,11 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
     }
 
     private static CommandSpec CreateGoBuildCommand(bool needsCgo, string workingDirectory, string goArguments, string displayName) =>
-        needsCgo && OperatingSystem.IsWindows()
-            ? new CommandSpec("powershell", GoCgoBuildCommand(goArguments), workingDirectory, displayName)
-            : new CommandSpec("go", goArguments, workingDirectory, displayName);
-
-    private static string GoCgoBuildCommand(string goArguments) =>
-        "-NoProfile -ExecutionPolicy Bypass -Command \"$env:CGO_ENABLED = '1'; " +
-        "$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\\Installer\\vswhere.exe'; " +
-        "$vsdev = $null; " +
-        "if (Test-Path $vswhere) { $vsdev = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'Common7\\Tools\\VsDevCmd.bat' | Select-Object -First 1 }; " +
-        $"if ($vsdev) {{ cmd /d /s /c ('call \"' + $vsdev + '\" -arch=x64 -host_arch=x64 && set CGO_ENABLED=1&& go {goArguments}') }} else {{ go {goArguments} }}; " +
-        "exit $LASTEXITCODE\"";
+        new CommandSpec("go", goArguments, workingDirectory, displayName) { EnableCgo = needsCgo };
 
     private static bool GoProjectMayNeedCgo(string root)
     {
-        foreach (var file in Directory.EnumerateFiles(root, "*.go", SearchOption.AllDirectories)
+        foreach (var file in ProjectFiles.Walk(root, default).Where(f => f.EndsWith(".go"))
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}vendor{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}Git-Build-Artifacts{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)))
@@ -626,7 +575,7 @@ public sealed class BuildSystemDetector : IBuildSystemDetector
 
     private static IEnumerable<string> FindGoMainPackages(string root)
     {
-        return Directory.EnumerateFiles(root, "*.go", SearchOption.AllDirectories)
+        return ProjectFiles.Walk(root, default).Where(f => f.EndsWith(".go"))
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}vendor{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}Git-Build-Artifacts{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))

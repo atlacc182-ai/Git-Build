@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="ui/**/*.cs" />
+    <ProjectReference Include="../src/Git-Build.Infrastructure/Git-Build.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

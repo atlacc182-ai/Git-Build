@@ -1,10 +1,17 @@
-# Git-Build User Guide
+# Git-Build user guide
 
-1. Open Git-Build.
-2. Paste a public Git repository URL from GitHub, GitLab, Codeberg, Bitbucket, Azure DevOps, or any standard Git remote.
-3. Select **Build**.
-4. Review any dependency or setup prompts.
-5. Watch the live log.
-6. Double-click a listed artifact to open it in File Explorer.
+**Dashboard.** Browse to a folder or drop it onto the window. Recheck after installing a tool or changing project files. Recent projects come from local build history. CPU is sampled between Windows system time queries; RAM shows physical memory usage and available GiB.
 
-If a build fails, Git-Build shows a plain-English explanation beside the artifact list. The full session log is stored in `%LOCALAPPDATA%/Git-Build/Logs`.
+**Readiness.** Score = rounded percentage of applicable checks passing. Each displayed check counts once, not by an arbitrary penalty. Check names and failure advice appear together. Checks include detection, selected steps, basic manifest validation, tool presence, .NET SDK minimums and exact root global.json pins, Node dependency directory when declared, 512 MiB disk headroom and high memory pressure when known. Disk is an advisory threshold, not a space estimate. No project execution or network restore is needed to scan. This does not verify every package, compiler flag, SDK roll-forward rule, tool architecture or available workload.
+
+**Review.** The scanner checks up to 25,000 files and 80 targets. It skips common output, vendor, dependency and link paths. Node assets generally precede native builds and .NET, then Make and Docker. Common auxiliary folders, nested workspaces and alternative packaging recipes may be unchecked. Native tools resolve their internal dependency graphs. Review order and selections; conventions cannot model every custom graph. Documentation snippets are suggestions, never executed. Warnings are pattern based.
+
+Use Debug or Release for .NET, C++, Go, CMake and Cargo. Other tools use their own project settings. Incremental mode preserves native caching and avoids unnecessary Gradle refresh. The alternative requests more complete rebuilds on supported tools; it never deletes caches during inspection. Uncheck unnecessary dependency steps. Switching build modes resets unsaved step edits. Enabled project requirements still apply even when individual commands are unchecked.
+
+**Reuse and recovery.** By default the last successful configuration, ordered targets, skipped steps and compatible argument edits are restored for that folder. This does not bypass authorization. Turn reuse off in Settings for fresh defaults. Missing tools require permission. Recognized npm, SDK, C++ and Android errors can offer a separate repair and a single retry; not all failures are automatically fixable. JSON records include attempted fixes. Cancellation requests termination of the active process tree; independently launched services can survive. Interrupted sessions are reported on reopening and never resumed automatically.
+
+**Isolation.** Export Sandbox creates a Windows Sandbox configuration and adjacent text instructions outside the repository. Open the .wsb on a supported PC with Windows Sandbox enabled. The project is mapped read-only to C:\ProjectSource. Copy to C:\Work inside the guest and manually run reviewed commands using offline toolchains. Network and clipboard are disabled. No automatic guest builds, tool provisioning or artifact transfer. No local fallback. See [Microsoft's Windows Sandbox configuration](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file).
+
+**Queue.** Add folders and review each project. Projects are sequential by default. Optional concurrency is two; avoid shared resources. Overlapping folders, missing dependencies, Python, Ruby and Docker require sequential mode. Queue contents are session-only. Cancel stops the batch. Estimated finish is based on up to five recent successful builds for each matching folder and configuration. No estimate is shown without samples or in parallel mode.
+
+**History and files.** History lists timestamp, duration, status, commands, environment, fingerprint, repairs and artifact snapshots. Live logs keep a bounded tail; open the saved run to search all recorded output. Export report combines metadata and the screened log. Artifact detection uses creation or modification since the pre-build snapshot plus SHA-verified prior outputs. Helper launchers are scripts, not proof of a packaged application. Files are not permanently archived. ZIP export checks hashes and preserves relative paths. A modified or missing file must be rebuilt. Local history and logs are not automatically pruned.

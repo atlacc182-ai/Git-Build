@@ -1,23 +1,20 @@
-# Git-Build QA Checklist
+# Verification
 
-Use this checklist before shipping Git-Build.
+From a Windows PowerShell prompt at the solution root:
 
-## Build Verification
+```powershell
+dotnet build tests/Git-Build.Tests.csproj -c Release -m:1
+dotnet tests/bin/Release/net8.0/Git-Build.Tests.dll
+dotnet build tests/ui/Git-Build.UiTests.csproj -c Release -m:1
+dotnet tests/ui/bin/Release/net8.0-windows/Git-Build.UiTests.dll
+```
 
-- Restore and build `Git-Build.sln` in Release mode.
-- Publish `Git-Build.App` as `Git-Build.exe` for `win-x64`.
-- Compile `installer/Git-Build.iss` and confirm the installer is named `Git-Build-Setup.exe`.
+These are self-checking console executables, not test adapters. They use disposable folders. The UI suite requires Windows desktop access. The engine suite compiles a small real .NET fixture and uses a controlled executor for repair limits.
 
-## Functional Verification
+Before shipping:
 
-- Build a public .NET repository.
-- Build a public Node.js repository and confirm dependency-step prompting appears.
-- Try an SSH remote such as `git@github.com:owner/repo.git`.
-- Confirm logs are written to `%LOCALAPPDATA%/Git-Build/Logs`.
-- Confirm artifacts can be opened from the Git-Build artifact list.
-- Confirm a known failing repository shows a plain-English failure explanation.
-
-## Safety Verification
-
-- Confirm dependency installation is never run without a Git-Build confirmation dialog.
-- Confirm every command appears in the live log before it executes.
+- Exercise queue cancellation, mixed successes, optional parallel builds and settings persistence on real workstations.
+- Verify 100%, 150% and 200% DPI, keyboard navigation, real notifications and multi-monitor resizing.
+- Test native projects with each supported package manager and inspect output/commands.
+- Verify Sandbox mappings on an enabled machine. No network or host write access should be available through the configuration.
+- Install, upgrade, launch via Start, and uninstall in a clean Windows x64 VM. Confirm unrelated files and local history survive. Sign the release before public distribution.

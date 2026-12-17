@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Company>Git-Build</Company>
     <Product>Git-Build</Product>
+    <Version>2.0.0</Version>
     <Authors>Git-Build</Authors>
     <RepositoryUrl>https://github.com/git-build/Git-Build</RepositoryUrl>
     <PackageProjectUrl>https://github.com/git-build/Git-Build</PackageProjectUrl>

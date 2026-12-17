@@ -61,7 +61,7 @@ internal static class Program
             using (var key = Registry.CurrentUser.CreateSubKey(UninstallRegistryPath))
             {
                 key?.SetValue("DisplayName", AppName);
-                key?.SetValue("DisplayVersion", "1.0.0");
+                key?.SetValue("DisplayVersion", typeof(Program).Assembly.GetName().Version!.ToString(3));
                 key?.SetValue("Publisher", "Git-Build");
                 key?.SetValue("InstallLocation", installDir);
                 key?.SetValue("DisplayIcon", exePath);
@@ -83,16 +83,16 @@ internal static class Program
             try
             {
                 var installDir = GetRegisteredInstallDirectory();
+                if (string.IsNullOrWhiteSpace(installDir) || !File.Exists(Path.Combine(installDir, ExeName)))
+                    throw new InvalidOperationException("No registered Git-Build installation found.");
+                if (showUi && MessageBox.Show("Remove Git-Build from " + installDir + "?", "Uninstall Git-Build",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                RemoveInstalledFiles(installDir);
                 RemoveShortcut(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
                 RemoveShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs", AppName));
 
                 Registry.CurrentUser.DeleteSubKeyTree(UninstallRegistryPath, throwOnMissingSubKey: false);
                 Registry.CurrentUser.DeleteSubKeyTree(AppPathsRegistryPath, throwOnMissingSubKey: false);
-
-                if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
-                {
-                    ScheduleDirectoryRemoval(installDir);
-                }
 
                 if (showUi)
                 {
@@ -111,7 +111,7 @@ internal static class Program
         private static string GetRegisteredInstallDirectory()
         {
             using var key = Registry.CurrentUser.OpenSubKey(UninstallRegistryPath);
-            return key?.GetValue("InstallLocation") as string ?? GetPerUserInstallDirectory();
+            return key?.GetValue("InstallLocation") as string ?? "";
         }
 
         private static void RemoveShortcut(string directory)
@@ -123,21 +123,46 @@ internal static class Program
             }
         }
 
-        private static void ScheduleDirectoryRemoval(string installDir)
+        public static string CheckPath(string directory)
         {
-            var script = $"""
-                timeout /t 2 /nobreak >nul
-                rmdir /s /q "{installDir}"
-                """;
-            var cmd = Path.Combine(Path.GetTempPath(), "git-build-uninstall.cmd");
-            File.WriteAllText(cmd, script, Encoding.ASCII);
-            Process.Start(new ProcessStartInfo
+            if (!Path.IsPathFullyQualified(directory) || directory.StartsWith(@"\\"))
+                throw new IOException("Choose a local installation folder.");
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+            if (full == Path.GetPathRoot(full)) throw new IOException("Do not install to a drive root.");
+            for (var current = new DirectoryInfo(full); current != null; current = current.Parent)
+                if (current.Exists && current.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("Installation paths must not contain links.");
+            return full;
+        }
+
+        private static void RemoveInstalledFiles(string directory)
+        {
+            var root = CheckPath(directory);
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")
+                ?? throw new InvalidOperationException("Installer payload is missing.");
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+            foreach (var entry in archive.Entries.Where(e => e.Name.Length > 0))
             {
-                FileName = "cmd.exe",
-                Arguments = "/c \"" + cmd + "\"",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
+                var file = Path.GetFullPath(Path.Combine(root, entry.FullName));
+                if (!file.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Unexpected installer path.");
+                CheckPath(Path.GetDirectoryName(file)!);
+                if (File.Exists(file)) File.Delete(file);
+            }
+            var uninstaller = Path.Combine(root, "Git-Build-Uninstall.exe");
+            if (string.Equals(Environment.ProcessPath, uninstaller, StringComparison.OrdinalIgnoreCase))
+            {
+                var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+                {
+                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
+                };
+                info.Environment["GITBUILD_UNINSTALLER"] = uninstaller;
+                info.ArgumentList.Add("-NoProfile");
+                info.ArgumentList.Add("-Command");
+                info.ArgumentList.Add($"Wait-Process -Id {Environment.ProcessId} -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $env:GITBUILD_UNINSTALLER");
+                Process.Start(info);
+            }
+            else if (File.Exists(uninstaller)) File.Delete(uninstaller);
         }
     }
 
@@ -194,7 +219,7 @@ internal static class Program
             pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
             _installPathBox.Dock = DockStyle.Fill;
-            _installPathBox.Text = InstallerActions.GetDefaultInstallDirectory();
+            _installPathBox.Text = InstallerActions.GetPerUserInstallDirectory();
             _installPathBox.BackColor = Color.FromArgb(2, 8, 5);
             _installPathBox.ForeColor = ForeColor;
             _installPathBox.BorderStyle = BorderStyle.FixedSingle;
@@ -272,6 +297,7 @@ internal static class Program
                 var installDir = string.IsNullOrWhiteSpace(_installPathBox.Text)
                     ? InstallerActions.GetDefaultInstallDirectory()
                     : _installPathBox.Text.Trim();
+                installDir = InstallerActions.CheckPath(installDir);
                 Log("Installing to " + installDir);
                 try
                 {
@@ -288,6 +314,12 @@ internal static class Program
                 using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")
                     ?? throw new InvalidOperationException("Installer payload is missing.");
                 using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+                installDir = InstallerActions.CheckPath(installDir);
+                if (Directory.EnumerateFileSystemEntries(installDir).Any() &&
+                    !(File.Exists(Path.Combine(installDir, ExeName)) && File.Exists(Path.Combine(installDir, "Git-Build-Uninstall.exe"))))
+                    throw new IOException("Choose an empty folder or an existing Git-Build installation.");
+                foreach (var entry in archive.Entries)
+                    InstallerActions.CheckPath(Path.GetDirectoryName(Path.Combine(installDir, entry.FullName))!);
                 archive.ExtractToDirectory(installDir, overwriteFiles: true);
 
                 var exePath = Path.Combine(installDir, ExeName);

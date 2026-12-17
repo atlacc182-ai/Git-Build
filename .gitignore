@@ -4,6 +4,10 @@ obj/
 *.user
 *.suo
 *.log
+artifacts/
+/Git-Build-Setup.exe
+installer/Git-Build.Installer/payload.zip
+Git-Build-Artifacts/
 outputs/*.exe
 outputs/*.msi
 src/Git-Build.App/bin/
@@ -12,6 +16,10 @@ src/Git-Build.Core/bin/
 src/Git-Build.Core/obj/
 src/Git-Build.Infrastructure/bin/
 src/Git-Build.Infrastructure/obj/
-# Build artifacts
+
+bin/
+obj/
+.vs/
 artifacts/
-installer/Git-Build.Installer/payload.zips
+node_modules/
+installer/Git-Build.Installer/payload.zip

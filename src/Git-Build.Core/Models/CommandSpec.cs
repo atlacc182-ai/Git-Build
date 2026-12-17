@@ -5,4 +5,7 @@ public sealed record CommandSpec(
     string Arguments,
     string WorkingDirectory,
     string DisplayName,
-    bool RequiresConfirmation = false);
+    bool RequiresConfirmation = false)
+{
+    public bool EnableCgo { get; init; }
+}

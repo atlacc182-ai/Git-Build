@@ -21,13 +21,7 @@ That one `.exe` contains:
 
 Users on another Windows PC only need to download and run `Git-Build-Setup.exe`.
 
-The installer tries to install to:
-
-```text
-C:\Program Files\Git-Build
-```
-
-If it does not have permission, it installs to:
+The installer defaults to a per-user folder. Choose an empty directory or an existing Git-Build installation:
 
 ```text
 %LOCALAPPDATA%\Git-Build\App

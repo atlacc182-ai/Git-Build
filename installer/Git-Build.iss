@@ -1,5 +1,5 @@
 #define MyAppName "Git-Build"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "Git-Build"
 #define MyAppExeName "Git-Build.exe"
 

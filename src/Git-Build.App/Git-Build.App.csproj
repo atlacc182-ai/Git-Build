@@ -7,12 +7,10 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>Git-Build</AssemblyName>
     <RootNamespace>GitBuild.App</RootNamespace>
     <Description>Git-Build desktop Git repository build manager.</Description>
-    <Version>1.0.0</Version>
-    <FileVersion>1.0.0.0</FileVersion>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
     <ApplicationIcon>Assets\Git-Build.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

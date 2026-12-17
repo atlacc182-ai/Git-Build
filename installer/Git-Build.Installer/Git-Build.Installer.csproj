@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Git-Build-Setup</AssemblyName>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RootNamespace>GitBuild.Installer</RootNamespace>
     <ApplicationIcon>..\..\src\Git-Build.App\Assets\Git-Build.ico</ApplicationIcon>
   </PropertyGroup>

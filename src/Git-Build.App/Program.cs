@@ -41,7 +41,7 @@ internal static class Program
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Git-Build", "Logs");
             Directory.CreateDirectory(root);
             var path = Path.Combine(root, $"Git-Build-crash-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.log");
-            File.WriteAllText(path, exception.ToString());
+            File.WriteAllLines(path, exception.ToString().Split('\n').Select(Infrastructure.Process.CommandSafety.Redact));
             return path;
         }
         catch

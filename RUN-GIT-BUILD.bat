@@ -4,10 +4,8 @@ setlocal
 cd /d "%~dp0"
 set "ROOT=%~dp0"
 set "LOG=%ROOT%Git-Build-build.log"
+set "NUGET_CONFIG=%ROOT%NuGet.Config"
 set "EXE=%ROOT%src\Git-Build.App\bin\Release\net8.0-windows\Git-Build.exe"
-
-echo Closing any running Git-Build window...
-taskkill /IM Git-Build.exe /F >nul 2>nul
 
 if not exist "%ROOT%Git-Build.sln" (
     if exist "%EXE%" (
@@ -21,16 +19,11 @@ if not exist "%ROOT%Git-Build.sln" (
 )
 
 echo Building Git-Build local-folder mode...
-dotnet build "%ROOT%Git-Build.sln" -c Release > "%LOG%" 2>&1
+dotnet restore "%ROOT%Git-Build.sln" --configfile "%NUGET_CONFIG%" > "%LOG%" 2>&1
+if errorlevel 1 goto build_failed
 
-if errorlevel 1 (
-    echo.
-    echo Git-Build did not build. Build log:
-    echo %LOG%
-    type "%LOG%"
-    pause
-    exit /b 1
-)
+dotnet build "%ROOT%Git-Build.sln" -c Release --no-restore >> "%LOG%" 2>&1
+if errorlevel 1 goto build_failed
 
 if not exist "%EXE%" (
     echo Git-Build built, but the EXE was not found:
@@ -41,3 +34,12 @@ if not exist "%EXE%" (
 
 echo Starting Git-Build...
 start "" "%EXE%"
+exit /b 0
+
+:build_failed
+echo.
+echo Git-Build did not build. Build log:
+echo %LOG%
+type "%LOG%"
+pause
+exit /b 1

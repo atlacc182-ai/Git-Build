@@ -56,7 +56,7 @@ public sealed class DependencyService(ProcessRunner runner) : IDependencyService
         }
     }
 
-    private static void RefreshProcessPath(IProgress<BuildEvent> progress)
+    public static void RefreshProcessPath(IProgress<BuildEvent> progress)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -147,6 +147,8 @@ public sealed class DependencyService(ProcessRunner runner) : IDependencyService
             yield break;
         }
 
+        foreach (var msbuild in FindWithVsWhere(vswhere, @"MSBuild\**\Bin\MSBuild.exe"))
+            yield return Path.GetDirectoryName(msbuild)!;
         foreach (var executable in FindWithVsWhere(vswhere, "VC\\Tools\\MSVC\\**\\bin\\Hostx64\\x64\\link.exe"))
         {
             var directory = Path.GetDirectoryName(executable);
@@ -157,7 +159,7 @@ public sealed class DependencyService(ProcessRunner runner) : IDependencyService
         }
     }
 
-    private static async Task<bool> ExistsOnPathAsync(string executable, CancellationToken cancellationToken)
+    public static async Task<bool> ExistsOnPathAsync(string executable, CancellationToken cancellationToken)
     {
         if (executable.StartsWith("dotnet-sdk-", StringComparison.OrdinalIgnoreCase))
         {
@@ -171,9 +173,9 @@ public sealed class DependencyService(ProcessRunner runner) : IDependencyService
             return FindAndroidSdkPath() is not null;
         }
 
-        if (OperatingSystem.IsWindows() && executable.Equals("link.exe", StringComparison.OrdinalIgnoreCase))
+        if (OperatingSystem.IsWindows() && executable is "link.exe" or "cl" or "msbuild")
         {
-            return await ExistsOnPathNormallyAsync(executable, cancellationToken).ConfigureAwait(false) || VisualStudioToolPaths().Any();
+            return await ExistsOnPathNormallyAsync(executable, cancellationToken).ConfigureAwait(false) || VisualStudioToolPaths().Any(dir => File.Exists(Path.Combine(dir, executable == "link.exe" ? executable : executable + ".exe")));
         }
 
         return await ExistsOnPathNormallyAsync(executable, cancellationToken).ConfigureAwait(false);
@@ -202,7 +204,7 @@ public sealed class DependencyService(ProcessRunner runner) : IDependencyService
             {
                 StartInfo = new System.Diagnostics.ProcessStartInfo
                 {
-                    FileName = "dotnet",
+                    FileName = CommandSafety.Resolve("dotnet") ?? throw new FileNotFoundException(),
                     Arguments = "--list-sdks",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
@@ -216,39 +218,18 @@ public sealed class DependencyService(ProcessRunner runner) : IDependencyService
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
             return process.ExitCode == 0 &&
                 output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Any(line => line.StartsWith($"{major}.", StringComparison.OrdinalIgnoreCase));
+                    .Any(line => int.TryParse(line.Split('.')[0], out var installed) && installed >= major);
         }
-        catch
+        catch when (!cancellationToken.IsCancellationRequested)
         {
             return false;
         }
     }
 
-    private static async Task<bool> ExistsOnPathNormallyAsync(string executable, CancellationToken cancellationToken)
+    private static Task<bool> ExistsOnPathNormallyAsync(string executable, CancellationToken cancellationToken)
     {
-        var command = OperatingSystem.IsWindows() ? "where" : "which";
-        try
-        {
-            using var process = new System.Diagnostics.Process
-            {
-                StartInfo = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = command,
-                    Arguments = executable,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                }
-            };
-            process.Start();
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            return process.ExitCode == 0;
-        }
-        catch
-        {
-            return false;
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(CommandSafety.Resolve(executable) != null);
     }
 
     private static IEnumerable<string> FindWithVsWhere(string vswhere, string pattern)
@@ -260,7 +241,7 @@ public sealed class DependencyService(ProcessRunner runner) : IDependencyService
                 StartInfo = new System.Diagnostics.ProcessStartInfo
                 {
                     FileName = vswhere,
-                    Arguments = $"-latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find \"{pattern}\"",
+                    Arguments = $"-latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find \"{pattern}\"",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,

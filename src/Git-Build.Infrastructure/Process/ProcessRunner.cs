@@ -7,86 +7,68 @@ public sealed class ProcessRunner
 {
     public async Task<int> RunAsync(CommandSpec command, IProgress<BuildEvent> progress, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         progress.Report(new BuildEvent(DateTimeOffset.Now, $"> {command.DisplayName}: {FormatCommandForLog(command)}"));
-
         try
         {
-            var startInfo = CreateStartInfo(command);
-            using var process = new System.Diagnostics.Process { StartInfo = startInfo, EnableRaisingEvents = true };
-
-            if (!process.Start())
+            using var process = new System.Diagnostics.Process { StartInfo = CreateStartInfo(command) };
+            process.Start();
+            using var registration = cancellationToken.Register(() =>
             {
-                progress.Report(new BuildEvent(DateTimeOffset.Now, $"Could not start '{command.FileName}'.", true));
-                return -1;
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+                catch (Exception ex) { progress.Report(new(DateTimeOffset.Now, "Could not stop all child processes: " + ex.Message, true)); }
+            });
+            async Task Pump(StreamReader reader)
+            {
+                while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+                {
+                    var error = line.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+                        line.Contains("fatal:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("FAILURE:");
+                    progress.Report(new(DateTimeOffset.Now, CommandSafety.Redact(line), error));
+                }
             }
 
-            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-
-            ReportLines(await outputTask.ConfigureAwait(false), progress, false);
-            ReportLines(await errorTask.ConfigureAwait(false), progress, process.ExitCode != 0);
-
-            progress.Report(new BuildEvent(DateTimeOffset.Now, $"Command exited with code {process.ExitCode}.", process.ExitCode != 0));
+            await Task.WhenAll(Pump(process.StandardOutput), Pump(process.StandardError),
+                process.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            progress.Report(new(DateTimeOffset.Now, $"Command exited with code {process.ExitCode}.", process.ExitCode != 0));
             return process.ExitCode;
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            progress.Report(new BuildEvent(DateTimeOffset.Now, "Command was cancelled.", true));
-            return -2;
-        }
-        catch (Exception ex)
-        {
-            progress.Report(new BuildEvent(DateTimeOffset.Now, $"Git-Build could not run '{command.FileName}': {ex.Message}", true));
-            progress.Report(new BuildEvent(DateTimeOffset.Now, ex.ToString(), true));
+            progress.Report(new(DateTimeOffset.Now, CommandSafety.Redact($"Cannot run {command.FileName}: {ex.Message}"), true));
             return -1;
         }
     }
 
     private static ProcessStartInfo CreateStartInfo(CommandSpec command)
     {
-        if (OperatingSystem.IsWindows())
+        var tool = CommandSafety.Resolve(command.FileName) ?? throw new FileNotFoundException($"{command.FileName} not found on PATH.");
+        var info = new ProcessStartInfo(tool, command.Arguments)
         {
-            if (IsPowerShell(command.FileName) || IsCmd(command.FileName))
-            {
-                return new ProcessStartInfo
-                {
-                    FileName = command.FileName,
-                    Arguments = command.Arguments,
-                    WorkingDirectory = command.WorkingDirectory,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-            }
-
-            var shellCommand = string.IsNullOrWhiteSpace(command.Arguments)
-                ? QuoteForCmd(command.FileName)
-                : QuoteForCmd(command.FileName) + " " + command.Arguments;
-
-            return new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = "/d /s /c \"" + shellCommand + "\"",
-                WorkingDirectory = command.WorkingDirectory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-        }
-
-        return new ProcessStartInfo
-        {
-            FileName = command.FileName,
-            Arguments = command.Arguments,
             WorkingDirectory = command.WorkingDirectory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            UseShellExecute = false, CreateNoWindow = true
         };
+        if (command.EnableCgo) info.Environment["CGO_ENABLED"] = "1";
+        if (OperatingSystem.IsWindows() && Path.GetExtension(tool).ToLowerInvariant() is ".bat" or ".cmd")
+        {
+            CommandSafety.ValidateArguments(command.Arguments);
+            if (tool.IndexOfAny(['%', '!', '"', '\r', '\n']) >= 0) throw new ArgumentException("Unsafe batch file path.");
+            info.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            info.Arguments = $"/d /v:off /s /c \"\"{tool}\" {command.Arguments}\"";
+        }
+        else if (IsPowerShell(tool))
+        {
+            const string prefix = "-NoProfile -ExecutionPolicy Bypass -Command \"";
+            if (!command.Arguments.StartsWith(prefix, StringComparison.Ordinal) || !command.Arguments.EndsWith('"'))
+                throw new InvalidDataException("Unsupported PowerShell task.");
+            info.Arguments = "";
+            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-Command", command.Arguments[prefix.Length..^1] })
+                info.ArgumentList.Add(arg);
+        }
+        return info;
     }
 
     private static bool IsPowerShell(string fileName)
@@ -95,14 +77,6 @@ public sealed class ProcessRunner
         return name.Equals("powershell", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("pwsh", StringComparison.OrdinalIgnoreCase);
     }
-
-    private static bool IsCmd(string fileName)
-    {
-        var name = Path.GetFileNameWithoutExtension(fileName);
-        return name.Equals("cmd", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string QuoteForCmd(string value) => value.Contains(' ') ? "\"" + value + "\"" : value;
 
     private static string FormatCommandForLog(CommandSpec command)
     {
@@ -115,23 +89,6 @@ public sealed class ProcessRunner
             ? command.FileName
             : $"{command.FileName} {command.Arguments}";
 
-        return text.Length <= 160 ? text : text[..157] + "...";
-    }
-
-    private static void ReportLines(string text, IProgress<BuildEvent> progress, bool isError)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return;
-        }
-
-        using var reader = new StringReader(text);
-        while (reader.ReadLine() is { } line)
-        {
-            if (!string.IsNullOrWhiteSpace(line))
-            {
-                progress.Report(new BuildEvent(DateTimeOffset.Now, line, isError));
-            }
-        }
+        return CommandSafety.Redact(text);
     }
 }
